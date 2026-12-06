@@ -30,6 +30,8 @@ import {
 	CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
 	CUSTOM_PROVIDER,
 	normalizeBaseUrl,
+	parseThinkingLevelInput,
+	THINKING_LEVEL_NAMES,
 	type AuthKeyStatus,
 	type AuthProviderInfo,
 	type CustomModel,
@@ -742,17 +744,20 @@ function CustomEndpointRow({
 }
 
 /** A pin row's raw input state — "" means "no pin": the endpoint's own value,
- *  then the compiled default, decides. `reasoning` is tri-state. */
+ *  then the compiled default, decides. `reasoning` is tri-state. `levels` is
+ *  the comma-separated Levels text (blank = no level pin). */
 interface PinDraft {
 	context: string;
 	maxTokens: string;
 	reasoning: "" | "on" | "off";
+	levels: string;
 }
 
 const pinDraft = (pin: CustomModelOverride | undefined): PinDraft => ({
 	context: pin?.context === undefined ? "" : String(pin.context),
 	maxTokens: pin?.maxTokens === undefined ? "" : String(pin.maxTokens),
 	reasoning: pin?.reasoning === undefined ? "" : pin.reasoning ? "on" : "off",
+	levels: pin?.thinkingLevels?.join(", ") ?? "",
 });
 
 /** One draft row per discovered model, seeded from the stored pins. */
@@ -764,7 +769,9 @@ function draftsFor(
 }
 
 /** Drafts → the PATCH payload (replace-whole): a blank field sends nothing and
- *  a fully blank model is absent — which IS the un-pin. */
+ *  a fully blank model is absent — which IS the un-pin. The Levels text is
+ *  strict: blank omits the field, valid text sends the normalized list, and
+ *  invalid text is reported by levelErrorsFor (never silently dropped). */
 function pinsPayload(drafts: Record<string, PinDraft>): Record<string, CustomModelOverride> {
 	const out: Record<string, CustomModelOverride> = {};
 	for (const [id, d] of Object.entries(drafts)) {
@@ -772,9 +779,31 @@ function pinsPayload(drafts: Record<string, PinDraft>): Record<string, CustomMod
 		if (d.context.trim()) pin.context = Number(d.context);
 		if (d.maxTokens.trim()) pin.maxTokens = Number(d.maxTokens);
 		if (d.reasoning !== "") pin.reasoning = d.reasoning === "on";
+		const levels = parseThinkingLevelInput(d.levels);
+		if (levels.ok && levels.levels.length) pin.thinkingLevels = levels.levels;
 		if (Object.keys(pin).length) Object.defineProperty(out, id, { value: pin, enumerable: true });
 	}
 	return out;
+}
+
+/** Every row whose nonblank Levels text the strict parser rejects, in model
+ *  order. Blank text is valid (no level pin). */
+function levelErrorsFor(drafts: Record<string, PinDraft>): { id: string; error: string }[] {
+	const errors: { id: string; error: string }[] = [];
+	for (const [id, draft] of Object.entries(drafts)) {
+		const parsed = parseThinkingLevelInput(draft.levels);
+		if (!parsed.ok) errors.push({ id, error: parsed.error });
+	}
+	return errors;
+}
+
+/** The pins alert copy: each rejected row names its model and the parser's
+ *  reason (which names the valid levels). The off-only rule is stated when
+ *  the parser's reason does not already say it. */
+function levelErrorMessage(errors: readonly { id: string; error: string }[]): string {
+	return errors.map(({ id, error }) =>
+		`${id}: ${error.includes("other than off") ? error : `${error} At least one level other than off is required.`}`,
+	).join(" ");
 }
 
 /** testids must survive ids carrying slashes, colons, dots. */
@@ -863,10 +892,12 @@ function CustomEndpointEditor({
 	const setDraft = (m: CustomModel, patch: Partial<PinDraft>) =>
 		setDrafts((prev) => ({ ...prev, [m.id]: { ...draftOf(m), ...patch } }));
 	const current = Object.fromEntries(models.map((m) => [m.id, draftOf(m)])) as Record<string, PinDraft>;
+	const levelErrors = levelErrorsFor(current);
+	const levelsInvalid = levelErrors.length > 0;
 	const dirty = JSON.stringify(pinsPayload(current)) !== baseline;
 
 	async function savePins() {
-		if (pinsBusy || busy || !dirty) return;
+		if (pinsBusy || busy || !dirty || levelsInvalid) return;
 		setPinsBusy(true);
 		setPinsError(null);
 		const res = await fetch("/api/custom-provider", {
@@ -996,49 +1027,69 @@ function CustomEndpointEditor({
 						{models.map((m) => {
 							const d = draftOf(m);
 							return (
-								<div key={m.id} className="flex items-center gap-2" data-testid={pinTestid("custom-pin-row", m.id)}>
-									<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={m.id}>
-										{m.id}
-										<span className="block text-[10px] text-muted-foreground">Context: {d.context.trim() ? "user pin" : m.context ? `reported ${m.context}` : `fallback ${CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW}`} · Output: {d.maxTokens.trim() ? "user pin" : m.maxTokens ? `reported ${m.maxTokens}` : `fallback ${CUSTOM_MODEL_DEFAULT_MAX_TOKENS}`}</span>
-									</span>
-									<input
-										type="text"
-										inputMode="numeric"
-										value={d.context}
-										onChange={(e) => setDraft(m, { context: e.target.value })}
-										placeholder={String(m.context ?? CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW)}
-										aria-label={`${m.id} context window in tokens`}
-										data-testid={pinTestid("custom-pin-context", m.id)}
-										disabled={pinsBusy}
-										className="h-7 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
-									/>
-									<input
-										type="text"
-										inputMode="numeric"
-										value={d.maxTokens}
-										onChange={(e) => setDraft(m, { maxTokens: e.target.value })}
-										placeholder={String(m.maxTokens ?? CUSTOM_MODEL_DEFAULT_MAX_TOKENS)}
-										aria-label={`${m.id} max output tokens`}
-										data-testid={pinTestid("custom-pin-maxtokens", m.id)}
-										disabled={pinsBusy}
-										className="h-7 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
-									/>
-									<select
-										value={d.reasoning}
-										onChange={(e) => setDraft(m, { reasoning: e.target.value as PinDraft["reasoning"] })}
-										aria-label={`${m.id} reasoning effort support`}
-										data-testid={pinTestid("custom-pin-reasoning", m.id)}
-										disabled={pinsBusy}
-										className="h-7 shrink-0 rounded-sm border border-border bg-background px-1 font-ui text-[11px] text-foreground outline-none focus:border-muted-foreground/50"
-									>
-										<option value="">Reasoning effort: Use reported</option>
-										<option value="on">Reasoning effort: Supported</option>
-										<option value="off">Reasoning effort: Not supported</option>
-									</select>
+								<div key={m.id} className="flex flex-col gap-1" data-testid={pinTestid("custom-pin-row", m.id)}>
+									<div className="flex items-center gap-2">
+										<span className="min-w-0 flex-1 truncate font-mono text-[11px] text-foreground" title={m.id}>
+											{m.id}
+											<span className="block text-[10px] text-muted-foreground">Context: {d.context.trim() ? "user pin" : m.context ? `reported ${m.context}` : `fallback ${CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW}`} · Output: {d.maxTokens.trim() ? "user pin" : m.maxTokens ? `reported ${m.maxTokens}` : `fallback ${CUSTOM_MODEL_DEFAULT_MAX_TOKENS}`}</span>
+										</span>
+										<input
+											type="text"
+											inputMode="numeric"
+											value={d.context}
+											onChange={(e) => setDraft(m, { context: e.target.value })}
+											placeholder={String(m.context ?? CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW)}
+											aria-label={`${m.id} context window in tokens`}
+											data-testid={pinTestid("custom-pin-context", m.id)}
+											disabled={pinsBusy}
+											className="h-7 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										/>
+										<input
+											type="text"
+											inputMode="numeric"
+											value={d.maxTokens}
+											onChange={(e) => setDraft(m, { maxTokens: e.target.value })}
+											placeholder={String(m.maxTokens ?? CUSTOM_MODEL_DEFAULT_MAX_TOKENS)}
+											aria-label={`${m.id} max output tokens`}
+											data-testid={pinTestid("custom-pin-maxtokens", m.id)}
+											disabled={pinsBusy}
+											className="h-7 w-20 shrink-0 rounded-sm border border-border bg-background px-1.5 text-right font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										/>
+										<select
+											value={d.reasoning}
+											onChange={(e) => setDraft(m, { reasoning: e.target.value as PinDraft["reasoning"] })}
+											aria-label={`${m.id} reasoning effort support`}
+											data-testid={pinTestid("custom-pin-reasoning", m.id)}
+											disabled={pinsBusy}
+											className="h-7 shrink-0 rounded-sm border border-border bg-background px-1 font-ui text-[11px] text-foreground outline-none focus:border-muted-foreground/50"
+										>
+											<option value="">Reasoning effort: Use reported</option>
+											<option value="on">Reasoning effort: Supported</option>
+											<option value="off">Reasoning effort: Not supported</option>
+										</select>
+									</div>
+									<div className="flex items-center gap-2">
+										<span className="shrink-0 font-ui text-[11px] text-muted-foreground">Levels</span>
+										<input
+											type="text"
+											value={d.levels}
+											onChange={(e) => setDraft(m, { levels: e.target.value })}
+											placeholder={THINKING_LEVEL_NAMES.join(", ")}
+											aria-label={`${m.id} thinking levels`}
+											data-testid={pinTestid("custom-pin-levels", m.id)}
+											disabled={pinsBusy}
+											className="h-7 min-w-0 flex-1 rounded-sm border border-border bg-background px-1.5 font-mono text-[11px] text-foreground outline-none placeholder:text-muted-foreground/60 focus:border-muted-foreground/50"
+										/>
+									</div>
 								</div>
 							);
 						})}
 					</div>
+					{levelsInvalid && (
+						<p role="alert" data-testid="custom-pins-levels-error" className="text-[11px] leading-relaxed text-error">
+							{levelErrorMessage(levelErrors)}
+						</p>
+					)}
 					<div className="flex items-center gap-2">
 						{pinsError && (
 							<p role="alert" data-testid="custom-pins-error" className="text-[11px] text-error">
@@ -1048,7 +1099,7 @@ function CustomEndpointEditor({
 						<button
 							type="button"
 							onClick={() => void savePins()}
-							disabled={pinsBusy || !dirty}
+							disabled={pinsBusy || !dirty || levelsInvalid}
 							data-testid="custom-pins-save"
 							className="ml-auto shrink-0 text-xs text-foreground underline-offset-2 hover:underline disabled:text-muted-foreground/40 disabled:no-underline"
 						>
@@ -1059,6 +1110,7 @@ function CustomEndpointEditor({
 			)}
 			<div className="flex flex-col gap-1 text-[11px] text-muted-foreground" data-testid="custom-help">
 				{!setup && models.length > 0 && <p data-testid="custom-budget-help">Budget pins do not resize backend context. Blank uses reported limits, then fallback (8192 context / 4096 output). Custom pricing is unknown.</p>}
+				{!setup && models.length > 0 && <p data-testid="custom-levels-help">Levels: valid names are {THINKING_LEVEL_NAMES.join(", ")}. Blank uses endpoint metadata and the standard set (off, minimal, low, medium, high); name xhigh or max to offer them. A nonempty list exposes exactly those levels. Include off only when the backend supports disabling thinking. The declaration does not verify backend support.</p>}
 				<p data-testid="custom-reasoning-help">Reasoning support is a capability declaration. The effort picker’s Off may not disable a custom backend’s default thinking.</p>
 			</div>
 			{(error || pinsError) && <button type="button" data-testid="custom-reload" onClick={() => void onReload()} className="text-left text-xs underline">Reload configuration</button>}

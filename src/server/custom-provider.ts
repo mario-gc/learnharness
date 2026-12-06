@@ -21,6 +21,7 @@ import {
 	type CustomModel,
 	type CustomModelOverride,
 } from "../core/settings.ts";
+import { thinkingLevelMapFor } from "../core/thinking-levels.ts";
 
 
 /** Placeholder bearer for keyless endpoints (the OpenAI client needs *a* key). */
@@ -61,6 +62,9 @@ export function customProviderAvailable(): boolean {
  *  levels, context/maxTokens→limits. Resolution ladder (owner, 2026-10-27):
  *  the user's pin wins, then the endpoint's own metadata, then the compiled
  *  default — a local server that says nothing (or says 8k) can be corrected.
+ *  An exact level pin (custom thinking levels wave, 2026-12-06) declares
+ *  reasoning support AND the selectable ladder, so it wins over the boolean
+ *  reasoning pin and emits a complete `thinkingLevelMap`.
  *  baseUrl is stamped per-model. */
 function toPiModel(
 	model: CustomModel,
@@ -68,19 +72,24 @@ function toPiModel(
 	overrides: Record<string, CustomModelOverride>,
 ): Model<Api> {
 	const pin = overrides[model.id];
+	const levels = pin?.thinkingLevels;
+	const hasLevels = Boolean(levels?.length);
+	// A nonempty level list implies reasoning support; otherwise the tri-state
+	// pin wins, then the endpoint's metadata (see detectReasoning). true makes
+	// pi-ai offer the standard levels and send reasoning_effort on the wire;
+	// an explicit map lists exactly the selected levels.
+	const reasoning = hasLevels ? true : pin?.reasoning ?? Boolean(model.reasoning);
+	const thinkingLevelMap = levels && levels.length ? thinkingLevelMapFor(levels) : undefined;
 	return {
 		id: model.id,
 		name: model.id,
 		api: "openai-completions",
 		provider: CUSTOM_PROVIDER.id,
 		baseUrl,
-		// Pin wins; else detected from the endpoint's metadata (see
-		// detectReasoning). true makes pi-ai offer the standard levels and send
-		// reasoning_effort on the wire; no thinkingLevelMap → the default
-		// off/minimal/low/medium/high set.
-		reasoning: pin?.reasoning ?? Boolean(model.reasoning),
+		reasoning,
 		input: model.image ? ["text", "image"] : ["text"],
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
 		contextWindow: pin?.context ?? model.context ?? CUSTOM_MODEL_DEFAULT_CONTEXT_WINDOW,
 		maxTokens: pin?.maxTokens ?? model.maxTokens ?? CUSTOM_MODEL_DEFAULT_MAX_TOKENS,
 		type: "chat",
