@@ -25,10 +25,13 @@ Edit each model's pins offline:
 | Context budget | User pin → reported limit → **8192 fallback** |
 | Maximum output | User pin → reported limit → **4096 fallback** |
 | Reasoning support | User declaration → reported support |
+| Thinking levels | User Levels pin → endpoint/standard level set |
 
 Positive integer token pins are accepted, including small output limits; blank removes a pin. The editor labels reported, fallback, and pinned values. **These are request/compaction budgets, not commands to resize the backend's context.** Configure the server separately and match its active limits. Reconnecting prunes pins only to the resulting model IDs.
 
-Reasoning support declares a capability; it does not enable execution. The normal Pi effort picker remains available, but **Off may not disable a backend's default thinking**. There is no model-name inference, Ollama preset, thinking-map/compatibility editor, or nonstandard-header editor.
+Reasoning support declares a capability; it does not enable execution. The normal Pi effort picker remains available, but **Off may not disable a backend's default thinking**.
+
+The optional **Levels** pin lists exact thinking levels, comma-separated. A blank field uses endpoint metadata and the standard set (`off, minimal, low, medium, high`). Name `xhigh` or `max` explicitly to offer them, and include `off` only when the backend can disable thinking. A nonempty list implies reasoning support and overrides the reasoning declaration. **The pin declares levels; it does not verify that the backend accepts them.** There is no model-name inference, Ollama preset, compatibility-flag editor, or nonstandard-header editor.
 
 ## Images
 
