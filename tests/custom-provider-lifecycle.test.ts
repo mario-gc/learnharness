@@ -6,6 +6,7 @@ import path from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { createCanvas } from "@napi-rs/canvas";
 import { normalizeContext, fauxAssistantMessage, fauxToolCall, type Message } from "@earendil-works/pi-ai";
+import type { ThinkingLevel } from "@earendil-works/pi-agent-core";
 
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "lh-custom-lifecycle-"));
 const originalEnv = process.env;
@@ -77,6 +78,17 @@ test("unset preference reselects the existing default against current reasoning 
 	configure("http://first/v1", true); await run(engine);
 	assert.equal(requests[0]!.body.reasoning_effort, "medium");
 	configure(); await run(engine); assert.equal(requests[1]!.body.reasoning_effort, undefined);
+});
+test("a saved thinking preference follows a per-model level pin, expanding and narrowing without reconnect", async () => {
+	configure("http://first/v1", true);
+	const engine = piEngineForSpec({ provider: "custom", id: "m", thinkingLevel: "max" });
+	assert.equal(engine.level, "high", "no map yet → the standard ladder has no max");
+	const pinLevels = (thinkingLevels: ThinkingLevel[]) => writeSettings({ version: 1, customProvider: authorizeFixture({ baseUrl: "http://first/v1", authMode: "keyless", models: [{ id: "m", reasoning: true }], overrides: { m: { thinkingLevels } } }) });
+	pinLevels(["off", "low", "max"]);
+	await run(engine);
+	pinLevels(["low", "high"]);
+	await run(engine);
+	assert.deepEqual(requests.map((r) => r.body.reasoning_effort), ["max", "high"], "the narrowed map clamps the saved preference on the next operation");
 });
 test("catalog capabilities remain reported and prices unknown despite runtime image permission", () => {
 	const engine = piEngineForSpec({ provider: "custom", id: "m" });

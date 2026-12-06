@@ -39,6 +39,7 @@ import { isDictationLanguage, type DictationLanguage } from "./dictation.ts";
 import { parseFileAccessSettings, type FileAccessSettings } from "./file-access.ts";
 import { COLOR_OVERRIDE_KEYS, isThemeId, type AppearanceColorOverrides } from "./themes.ts";
 import type { KeyAction } from "./keyboard.ts";
+import { isThinkingLevel, normalizeThinkingLevels } from "./thinking-levels.ts";
 
 /** The schema version this code understands. Bump ONLY for breaking shape
  *  changes (a field renamed/meaning changed); pure additions never bump. */
@@ -256,11 +257,16 @@ export interface CustomModel {
  *  (owner ruling — explicit user intent wins; a local server's number is
  *  often wrong or absent). Absent field = no pin. `reasoning` is tri-state:
  *  true declares reasoning support, false removes that declaration, absent
- *  uses discovery. This is NOT a backend execution/disable switch. */
+ *  uses discovery. This is NOT a backend execution/disable switch.
+ *  `thinkingLevels` is the STRICT sibling: a nonempty list declares both
+ *  reasoning support and the exact selectable Pi levels (it wins over the
+ *  boolean pin); absent/blank leaves today's discovery-derived ladder. */
 export interface CustomModelOverride {
 	context?: number;
 	maxTokens?: number;
 	reasoning?: boolean;
+	/** Exact selectable Pi levels. Nonempty implies reasoning support. */
+	thinkingLevels?: ThinkingLevel[];
 }
 
 /** The single custom endpoint's stored config (delta section). */
@@ -645,16 +651,6 @@ function sanitizeGeneral(raw: Record<string, unknown>): GeneralSettings {
 	return out;
 }
 
-const THINKING_LEVELS: readonly ThinkingLevel[] = [
-	"off",
-	"minimal",
-	"low",
-	"medium",
-	"high",
-	"xhigh",
-	"max",
-];
-
 function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
 	if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return undefined;
 	const r = raw as Record<string, unknown>;
@@ -671,8 +667,8 @@ function sanitizeRoleOverride(raw: unknown): RoleModelOverride | undefined {
 			id: (r.model as { id: string }).id,
 		};
 	}
-	if (typeof r.thinkingLevel === "string" && THINKING_LEVELS.includes(r.thinkingLevel as ThinkingLevel)) {
-		out.thinkingLevel = r.thinkingLevel as ThinkingLevel;
+	if (isThinkingLevel(r.thinkingLevel)) {
+		out.thinkingLevel = r.thinkingLevel;
 	}
 	return Object.keys(out).length ? out : undefined;
 }
@@ -709,6 +705,10 @@ function sanitizeCustomModelOverride(raw: unknown): CustomModelOverride | undefi
 	const maxTokens = positiveInt(rec.maxTokens);
 	if (maxTokens) out.maxTokens = Math.max(CUSTOM_MODEL_PIN_FLOOR, maxTokens);
 	if (typeof rec.reasoning === "boolean") out.reasoning = rec.reasoning;
+	// Clamp-never-reject: junk entries drop, case normalizes, and a nonempty
+	// valid rest is kept in canonical order (an empty result = no pin).
+	const thinkingLevels = normalizeThinkingLevels(rec.thinkingLevels);
+	if (thinkingLevels) out.thinkingLevels = thinkingLevels;
 	return Object.keys(out).length ? out : undefined;
 }
 

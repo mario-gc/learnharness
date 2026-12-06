@@ -20,6 +20,14 @@ import {
 	sanitizeUserSettings,
 } from "../src/core/settings.ts";
 import { resolveSettings } from "../src/core/settings-resolution.ts";
+import {
+	isThinkingLevel,
+	normalizeThinkingLevels,
+	parseThinkingLevelInput,
+	parseThinkingLevels,
+	THINKING_LEVEL_NAMES,
+	thinkingLevelMapFor,
+} from "../src/core/index.ts";
 import { parseCustomModelOverridesBody } from "../src/server/settings-body.ts";
 import { CUSTOM_PROVIDER } from "../src/core/auth-keys.ts";
 import {
@@ -89,6 +97,62 @@ describe("sanitizeUserSettings — customProvider", () => {
 	});
 });
 
+// ─── custom thinking levels: the shared vocabulary ──────────────────────
+describe("thinking-levels helpers", () => {
+	it("THINKING_LEVEL_NAMES is Pi's canonical order", () => {
+		assert.deepEqual([...THINKING_LEVEL_NAMES], ["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
+	});
+
+	it("isThinkingLevel accepts exactly the canonical lowercase names", () => {
+		for (const level of THINKING_LEVEL_NAMES) assert.equal(isThinkingLevel(level), true);
+		assert.equal(isThinkingLevel("LOW"), false, "normalization lowercases before the strict guard");
+		assert.equal(isThinkingLevel("turbo"), false);
+		assert.equal(isThinkingLevel(undefined), false);
+	});
+
+	it("normalizeThinkingLevels drops junk, dedupes, lowercases and returns canonical order", () => {
+		assert.deepEqual(normalizeThinkingLevels(["MAX", " low ", "turbo", "Low", 3, null, "off"]), ["off", "low", "max"]);
+		assert.equal(normalizeThinkingLevels([]), undefined, "an empty result is no pin");
+		assert.equal(normalizeThinkingLevels(["turbo", 7]), undefined);
+		assert.equal(normalizeThinkingLevels("off"), undefined, "a non-array is not a pin");
+	});
+
+	it("parseThinkingLevels accepts a nonempty unique list and returns canonical order", () => {
+		assert.deepEqual(parseThinkingLevels(["High", "OFF", "low"]), { ok: true, levels: ["off", "low", "high"] });
+	});
+
+	it("parseThinkingLevels rejects invalid writes, naming the valid levels", () => {
+		const invalid: unknown[] = [undefined, "low", [], ["turbo"], ["off", "off"], ["off"], ["off", "LOW", "low"], ["off", "minimal", "low", "medium", "high", "xhigh", "max", "max"]];
+		for (const bad of invalid) {
+			const result = parseThinkingLevels(bad);
+			assert.equal(result.ok, false, JSON.stringify(bad));
+			if (!result.ok) assert.match(result.error, /\(valid levels: off, minimal, low, medium, high, xhigh, max\)/);
+		}
+		const offOnly = parseThinkingLevels(["off"]);
+		assert.equal(offOnly.ok, false);
+		if (!offOnly.ok) assert.match(offOnly.error, /other than off/);
+	});
+
+	it("parseThinkingLevelInput treats blank as no pin and applies the strict rules", () => {
+		assert.deepEqual(parseThinkingLevelInput("   "), { ok: true, levels: [] });
+		assert.deepEqual(parseThinkingLevelInput(" off, LOW ,high, "), { ok: true, levels: ["off", "low", "high"] });
+		assert.equal(parseThinkingLevelInput("off").ok, false, "an off-only list exposes no thinking");
+		assert.equal(parseThinkingLevelInput("off, turbo").ok, false);
+	});
+
+	it("thinkingLevelMapFor emits every key: off → none, unselected → null", () => {
+		assert.deepEqual(thinkingLevelMapFor(["off", "low", "high", "max"]), {
+			off: "none",
+			minimal: null,
+			low: "low",
+			medium: null,
+			high: "high",
+			xhigh: null,
+			max: "max",
+		});
+	});
+});
+
 // ─── per-model pins: the read side + THE prune law ───────────────────────────
 describe("sanitizeUserSettings / sanitizeCustomModelOverrides — pins", () => {
 	it("keeps all positive integer pins and reasoning:false", () => {
@@ -125,6 +189,32 @@ describe("sanitizeUserSettings / sanitizeCustomModelOverrides — pins", () => {
 		const out = sanitizeUserSettings({ customProvider: { baseUrl: "https://h/v1", overrides: "nope" } });
 		assert.equal(out?.customProvider?.overrides, undefined);
 	});
+	it("persists canonical thinking-level pins and drops blank or invalid ones", () => {
+		const out = sanitizeUserSettings({
+			customProvider: {
+				baseUrl: "https://h/v1",
+				overrides: {
+					keep: { thinkingLevels: ["HIGH", " off "] },
+					mixed: { reasoning: false, thinkingLevels: ["low", "junk", "Low"] },
+					blank: { thinkingLevels: [] },
+					invalid: { thinkingLevels: ["turbo"] },
+					text: { thinkingLevels: "off, low" },
+				},
+			},
+		});
+		assert.deepEqual(out?.customProvider?.overrides, {
+			keep: { thinkingLevels: ["off", "high"] },
+			mixed: { reasoning: false, thinkingLevels: ["low"] },
+		});
+	});
+	it("pruning keeps levels on surviving ids and drops removed ids' pins", () => {
+		const pins = {
+			survivor: { thinkingLevels: ["off", "max"] },
+			removed: { thinkingLevels: ["low"] },
+		};
+		assert.deepEqual(sanitizeCustomModelOverrides(pins, ["survivor"]), { survivor: { thinkingLevels: ["off", "max"] } });
+		assert.deepEqual(Object.keys(sanitizeCustomModelOverrides(pins)), ["survivor", "removed"], "the record sanitizer itself does not prune");
+	});
 });
 
 // ─── pins: the strict write side (PATCH) ──────────────────────────────────
@@ -155,6 +245,26 @@ describe("parseCustomModelOverridesBody — the strict write side", () => {
 		assert.equal(parseCustomModelOverridesBody({ overrides: { a: "nope" } }).ok, false);
 		assert.equal(parseCustomModelOverridesBody({}).ok, false);
 		assert.equal(parseCustomModelOverridesBody(null).ok, false);
+	});
+	it("accepts a level array and normalizes case and order", () => {
+		const r = parseCustomModelOverridesBody({ overrides: { a: { thinkingLevels: ["High", "OFF"] } } });
+		assert.ok(r.ok);
+		assert.deepEqual(r.settings, { a: { thinkingLevels: ["off", "high"] } });
+	});
+	it("rejects an invalid level array, naming the field and the valid levels", () => {
+		const r = parseCustomModelOverridesBody({ overrides: { "deepseek-v4.1-flash:1017": { thinkingLevels: ["off", "turbo"] } } });
+		assert.equal(r.ok, false);
+		if (!r.ok) {
+			assert.match(r.error, /thinkingLevels for deepseek-v4\.1-flash:1017/);
+			assert.match(r.error, /valid levels: off, minimal, low, medium, high, xhigh, max/);
+		}
+	});
+	it("rejects a non-array, a blank list, an off-only list, and duplicates", () => {
+		for (const bad of ["off, low", [], ["off"], ["low", "low"]]) {
+			const r = parseCustomModelOverridesBody({ overrides: { a: { thinkingLevels: bad } } });
+			assert.equal(r.ok, false, JSON.stringify(bad));
+			if (!r.ok) assert.match(r.error, /^thinkingLevels for a /);
+		}
 	});
 });
 
@@ -276,7 +386,65 @@ describe("buildOpenAiCompatibleProvider / syncCustomProvider", () => {
 		assert.equal(thinker!.reasoning, true);
 		// No thinkingLevelMap → pi-ai's default set, same as any reasoning model.
 		assert.deepEqual(getSupportedThinkingLevels(thinker!), ["off", "minimal", "low", "medium", "high"]);
+		assert.equal(thinker!.thinkingLevelMap, undefined);
 		assert.equal(plain!.reasoning, false);
+		assert.deepEqual(getSupportedThinkingLevels(plain!), ["off"]);
+	});
+
+	it("an exact level pin emits Pi's complete map, including xhigh/max only when listed", () => {
+		const provider = buildOpenAiCompatibleProvider({
+			baseUrl: "http://h/v1",
+			models: [{ id: "deepseek-v4.1-flash:1017" }],
+			overrides: { "deepseek-v4.1-flash:1017": { thinkingLevels: ["off", "low", "high", "max"] } },
+		});
+		const [model] = provider.getModels();
+		assert.equal(model!.reasoning, true, "a nonempty level list implies reasoning support");
+		assert.deepEqual(model!.thinkingLevelMap, {
+			off: "none",
+			minimal: null,
+			low: "low",
+			medium: null,
+			high: "high",
+			xhigh: null,
+			max: "max",
+		});
+		assert.deepEqual(getSupportedThinkingLevels(model!), ["off", "low", "high", "max"]);
+	});
+
+	it("a level pin exposes exactly its selection — Off only when listed, xhigh when listed", () => {
+		const provider = buildOpenAiCompatibleProvider({
+			baseUrl: "http://h/v1",
+			models: [{ id: "no-off" }, { id: "extended" }],
+			overrides: { "no-off": { thinkingLevels: ["low", "medium", "high"] }, extended: { thinkingLevels: ["low", "xhigh"] } },
+		});
+		const [noOff, extended] = provider.getModels();
+		assert.deepEqual(getSupportedThinkingLevels(noOff!), ["low", "medium", "high"]);
+		assert.deepEqual(getSupportedThinkingLevels(extended!), ["low", "xhigh"]);
+		assert.equal(extended!.thinkingLevelMap!.xhigh, "xhigh");
+	});
+
+	it("a level pin wins over the boolean reasoning pin", () => {
+		const provider = buildOpenAiCompatibleProvider({
+			baseUrl: "http://h/v1",
+			models: [{ id: "advertised", reasoning: true }, { id: "silent" }],
+			overrides: { advertised: { reasoning: false, thinkingLevels: ["medium"] }, silent: { reasoning: false } },
+		});
+		const [advertised, silent] = provider.getModels();
+		assert.equal(advertised!.reasoning, true, "the exact list declares the capability");
+		assert.deepEqual(getSupportedThinkingLevels(advertised!), ["medium"]);
+		assert.equal(silent!.reasoning, false, "a bare reasoning:false pin keeps working as before");
+		assert.deepEqual(getSupportedThinkingLevels(silent!), ["off"]);
+	});
+
+	it("a blank level list preserves the metadata-derived behavior", () => {
+		const provider = buildOpenAiCompatibleProvider({
+			baseUrl: "http://h/v1",
+			models: [{ id: "thinker", reasoning: true }, { id: "plain" }],
+			overrides: { thinker: { thinkingLevels: [] } },
+		});
+		const [thinker, plain] = provider.getModels();
+		assert.equal(thinker!.thinkingLevelMap, undefined, "blank = no map, no declared levels");
+		assert.deepEqual(getSupportedThinkingLevels(thinker!), ["off", "minimal", "low", "medium", "high"]);
 		assert.deepEqual(getSupportedThinkingLevels(plain!), ["off"]);
 	});
 

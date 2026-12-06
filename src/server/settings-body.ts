@@ -34,6 +34,7 @@ import { WRITABLE_TOOL_KEYS } from "../core/pending.ts";
 import { isSearchEngineId, SEARCH_ENGINES } from "../core/search.ts";
 import { isDictationLanguage } from "../core/dictation.ts";
 import { parseFileAccessSettings } from "../core/file-access.ts";
+import { parseThinkingLevels } from "../core/thinking-levels.ts";
 
 /** Parsed-or-rejected — `ok: false` carries the 400's error message. */
 export type SettingsBodyResult<T> =
@@ -495,7 +496,7 @@ export function parseCustomModelOverridesBody(
 	const raw = asRecord(body);
 	if (!raw) return { ok: false, error: "Invalid JSON body" };
 	const map = asRecord(raw.overrides);
-	if (!map) return { ok: false, error: "overrides must be a { modelId: { context?, maxTokens?, reasoning? } } map" };
+	if (!map) return { ok: false, error: "overrides must be a { modelId: { context?, maxTokens?, reasoning?, thinkingLevels? } } map" };
 	const out: Record<string, CustomModelOverride> = {};
 	for (const [key, value] of Object.entries(map)) {
 		const id = key.trim();
@@ -517,6 +518,11 @@ export function parseCustomModelOverridesBody(
 		if (entry.reasoning !== undefined) {
 			if (typeof entry.reasoning !== "boolean") return { ok: false, error: `reasoning for ${id} must be true or false` };
 			pin.reasoning = entry.reasoning;
+		}
+		if (entry.thinkingLevels !== undefined) {
+			const levels = parseThinkingLevels(entry.thinkingLevels);
+			if (!levels.ok) return { ok: false, error: `thinkingLevels for ${id} ${levels.error}` };
+			pin.thinkingLevels = levels.levels;
 		}
 		Object.defineProperty(out, id, { value: pin, enumerable: true, configurable: true, writable: true });
 	}
